@@ -17,6 +17,8 @@ import {
   Smartphone,
   SunMedium,
   Upload,
+  Volume2,
+  VolumeX,
   type LucideIcon,
 } from "lucide-react";
 
@@ -58,6 +60,7 @@ import {
   type ScreenState,
 } from "@/lib/devices";
 import { createFrameStore } from "@/lib/frame-store";
+import { applySound, bindInterfaceSounds, cue, readSoundPreference } from "@/lib/sound";
 import { defaultOpen, hasHinge, isHttpUrl, LINK_DEFAULTS, readLink, writeLink } from "@/lib/link";
 import {
   CaptureFailed,
@@ -336,6 +339,8 @@ export function Studio() {
   const [toast, setToast] = useState<{ text: string; key: number } | null>(null);
   const toastTimer = useRef(0);
   const [dragging, setDragging] = useState(false);
+  const [soundOn, setSoundOn] = useState(false);
+  const shownStatus = useRef<ScreenState["status"]>("loading");
   const fileRef = useRef<HTMLInputElement>(null);
   const screenRef = useRef(screen);
   screenRef.current = screen;
@@ -447,7 +452,7 @@ export function Studio() {
       .catch((error: unknown) => {
         if (request !== requestRef.current) return;
         const message = error instanceof CaptureFailed ? error.message : "Could not open this page.";
-        if (near || scroller().current?.url === url) showToast(message);
+        if (near || scroller().current?.url === url) showToast(message, "error");
         else setScreen({ status: "error", message });
       });
   }
@@ -546,6 +551,7 @@ export function Studio() {
       if (!carries(event)) return;
       event.preventDefault();
       depth += 1;
+      if (depth === 1) cue("open", { emphasis: "subtle" });
       setDragging(true);
     };
     const onDragOver = (event: DragEvent) => {
@@ -589,6 +595,21 @@ export function Studio() {
   }, []);
 
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+
+  useEffect(() => {
+    restoreSound();
+    // Portalled menus such as the device list live outside the studio, so listen on the body.
+    return bindInterfaceSounds(document.body);
+  }, []);
+
+  useEffect(() => {
+    // A page arriving, or failing, is an outcome worth hearing; a stand-in swap is not.
+    const previous = shownStatus.current;
+    shownStatus.current = screen.status;
+    if (previous !== "loading" || screenSource !== "live") return;
+    if (screen.status === "ready") cue("success", { emphasis: "subtle" });
+    else if (screen.status === "error") cue("error");
+  }, [screen.status, screenSource]);
 
   useEffect(() => {
     if (!recording) return;
@@ -850,27 +871,42 @@ export function Studio() {
     }
   }
 
-  function showToast(text: string) {
+  function showToast(text: string, tone: "success" | "warning" | "error" | "close" | "notify" = "notify") {
+    cue(tone, { emphasis: tone === "close" ? "subtle" : "normal" });
     window.clearTimeout(toastTimer.current);
     setToast((current) => ({ text, key: (current?.key ?? 0) + 1 }));
     toastTimer.current = window.setTimeout(() => setToast(null), 2000);
   }
 
+  /** Turning sound on plays the switch itself, so the click that enables audio is heard. */
+  function toggleSound() {
+    const next = !soundOn;
+    applySound(next);
+    setSoundOn(next);
+    if (next) cue("toggle");
+  }
+
+  function restoreSound() {
+    const saved = readSoundPreference();
+    applySound(saved);
+    setSoundOn(saved);
+  }
+
   function copyImage() {
     void takeShot("png", "clipboard").then((copied) =>
-      showToast(copied ? "Image copied" : "This browser can't copy images. Use Export instead."),
+      copied ? showToast("Image copied", "success") : showToast("This browser can't copy images. Use Export instead.", "warning"),
     );
   }
 
   function copyLink() {
     const href = window.location.href;
     if (!navigator.clipboard?.writeText) {
-      showToast("Copy the address bar to share this mockup");
+      showToast("Copy the address bar to share this mockup", "warning");
       return;
     }
     navigator.clipboard.writeText(href).then(
-      () => showToast("Link copied"),
-      () => showToast("Copy the address bar to share this mockup"),
+      () => showToast("Link copied", "success"),
+      () => showToast("Copy the address bar to share this mockup", "warning"),
     );
   }
 
@@ -885,7 +921,7 @@ export function Studio() {
   function startRecording() {
     if (recording) return;
     if (!canRecordVideo()) {
-      showToast("This browser can't record video");
+      showToast("This browser can't record video", "error");
       return;
     }
     shotEnded.current = false;
@@ -903,13 +939,13 @@ export function Studio() {
     if (!ended || !recorder) {
       recorder?.cancel();
       setRecording(null);
-      showToast("Recording cancelled");
+      showToast("Recording cancelled", "close");
       return;
     }
     void recorder.stop().then((blob) => {
       setRecording(null);
       if (!blob) {
-        showToast("The video could not be recorded");
+        showToast("The video could not be recorded", "error");
         return;
       }
       const href = URL.createObjectURL(blob);
@@ -920,7 +956,7 @@ export function Studio() {
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(href), 10_000);
-      showToast("Video saved");
+      showToast("Video saved", "success");
     });
   }
 
@@ -943,7 +979,7 @@ export function Studio() {
 
   function placeDesign(file: File) {
     chooseDesign(designFamily(device), file);
-    showToast(`Design placed on the ${device.label}`);
+    showToast(`Design placed on the ${device.label}`, "success");
   }
 
   /** While an address is typed or pasted, the server starts capturing it, so Open is nearly instant. */
@@ -1169,6 +1205,30 @@ export function Studio() {
                 })}
               </nav>
               <div className="flex flex-col gap-0.5 border-t border-[#ebebeb] p-1.5">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={soundOn}
+                  aria-label="Sound"
+                  data-sound="off"
+                  onClick={toggleSound}
+                  onMouseEnter={(event) => showHint(event.currentTarget, soundOn ? "Sound on" : "Sound off")}
+                  onMouseLeave={() => setHint(null)}
+                  onFocus={(event) => showHint(event.currentTarget, soundOn ? "Sound on" : "Sound off")}
+                  onBlur={() => setHint(null)}
+                  className="flex h-9 w-full items-center rounded-lg text-neutral-500 outline-none transition-colors hover:bg-neutral-50 hover:text-neutral-950 focus-visible:ring-2 focus-visible:ring-neutral-400"
+                >
+                  <span className="grid size-9 shrink-0 place-items-center">
+                    {soundOn ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}
+                  </span>
+                  <span
+                    className={`overflow-hidden text-left text-[13px] whitespace-nowrap transition-[max-width,opacity] ${MOTION} ${
+                      expanded ? "max-w-40 opacity-100" : "max-w-0 opacity-0"
+                    }`}
+                  >
+                    {soundOn ? "Sound on" : "Sound off"}
+                  </span>
+                </button>
                 <button
                   type="button"
                   aria-label="Hide UI"
